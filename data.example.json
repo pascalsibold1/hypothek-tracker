@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "property": { "name": "Unsere Wohnung", "purchasePrice": null },
   "persons": [],
+  "equity": [],
   "tranches": [],
   "payments": []
 }

@@ -3,7 +3,8 @@
 Web-App, um die Hypothek einer Wohnung zu verfolgen und festzuhalten, **wer wann wie viel amortisiert hat**.
 
 - Übersicht: Restschuld, bisher amortisiert, Zins pro Jahr, geschätzte Zinskosten, Belehnung, Fortschritt, Verlauf + Prognose
-- Anteil pro Person (CHF und %) sowie Einzahlungen pro Jahr
+- **Eigenmittel** (z. B. CHF 400'000) pro Person und Herkunft: Pensionskasse, Säule 3a, liquide Mittel. Sie sind die Basis, spätere Amortisationen kommen dazu
+- Anteil pro Person (CHF und %) aus Eigenmittel + Amortisation sowie Einzahlungen pro Jahr
 - Mehrere Tranchen (Fest-, SARON-, variable Hypothek) mit Laufzeit, Zinssatz, Zinsänderungen und Anschlusstranche
 - Zahlungen erfassen, bearbeiten, löschen, filtern; Export als JSON und CSV
 - Läuft komplett im Browser (kein Server, kein Build). Die «Datenbank» ist eine JSON-Datei in einem GitHub-Repo.
@@ -68,6 +69,8 @@ Die zweite Person braucht einen **eigenen GitHub-Account**, der im Daten-Repo al
 
 ## Datenformat
 
+`source` ist `pk` (Pensionskasse), `s3a` (Säule 3a) oder `liquid` (liquide Mittel).
+
 `data/hypothek.json` (Beispiel siehe `data.example.json`):
 
 ```json
@@ -75,6 +78,7 @@ Die zweite Person braucht einen **eigenen GitHub-Account**, der im Daten-Repo al
   "schemaVersion": 1,
   "property": { "name": "Unsere Wohnung", "purchasePrice": null },
   "persons":  [{ "id": "…", "name": "Anna" }],
+  "equity":   [{ "id": "…", "date": "2024-04-01", "personId": "…", "source": "pk", "amount": 100000, "note": "" }],
   "tranches": [{ "id": "…", "name": "Festhypothek 5 J.", "type": "fest", "amount": 500000,
                  "startDate": "2024-04-01", "endDate": "2029-03-31",
                  "rates": [{ "from": "2024-04-01", "rate": 1.85 }], "plannedAnnual": 10000, "note": "" }],

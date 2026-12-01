@@ -45,16 +45,17 @@ function parseRate(v) {
 
 const COLORS = ['var(--p1)', 'var(--p2)', 'var(--p3)', 'var(--p4)', 'var(--p5)', 'var(--p6)'];
 const TYPES = { fest: 'Festhypothek', saron: 'SARON-Hypothek', variabel: 'Variable Hypothek' };
+const SOURCES = { pk: 'Pensionskasse', s3a: 'Säule 3a', liquid: 'Liquide Mittel' };
 
 /* ---------- Datenmodell ---------- */
 function emptyData() {
-  return { schemaVersion: 1, property: { name: 'Unsere Wohnung', purchasePrice: null }, persons: [], tranches: [], payments: [] };
+  return { schemaVersion: 1, property: { name: 'Unsere Wohnung', purchasePrice: null }, persons: [], equity: [], tranches: [], payments: [] };
 }
 function normalize(d) {
   d = d && typeof d === 'object' ? d : {};
   d.schemaVersion = 1;
   d.property = Object.assign({ name: 'Unsere Wohnung', purchasePrice: null }, d.property);
-  ['persons', 'tranches', 'payments'].forEach(k => { if (!Array.isArray(d[k])) d[k] = []; });
+  ['persons', 'equity', 'tranches', 'payments'].forEach(k => { if (!Array.isArray(d[k])) d[k] = []; });
   d.tranches.forEach(t => { if (!Array.isArray(t.rates)) t.rates = []; });
   return d;
 }
@@ -63,6 +64,12 @@ function demoData() {
   return normalize({
     property: { name: 'Beispiel-Wohnung', purchasePrice: 900000 },
     persons: [{ id: a, name: 'Person A' }, { id: b, name: 'Person B' }],
+    equity: [
+      { id: uid(), date: '2024-04-01', personId: a, source: 'pk', amount: 100000, note: 'Vorbezug WEF' },
+      { id: uid(), date: '2024-04-01', personId: a, source: 'liquid', amount: 80000, note: '' },
+      { id: uid(), date: '2024-04-01', personId: b, source: 's3a', amount: 60000, note: '' },
+      { id: uid(), date: '2024-04-01', personId: b, source: 'liquid', amount: 160000, note: '' }
+    ],
     tranches: [
       { id: t1, name: 'Festhypothek 5 Jahre', type: 'fest', amount: 500000, startDate: '2024-04-01', endDate: '2029-03-31', rates: [{ from: '2024-04-01', rate: 1.85 }], plannedAnnual: 10000, note: 'Beispielbank' },
       { id: t2, name: 'SARON-Hypothek', type: 'saron', amount: 200000, startDate: '2024-04-01', endDate: '2027-03-31', rates: [{ from: '2024-04-01', rate: 1.45 }, { from: '2025-07-01', rate: 1.2 }], plannedAnnual: 5000, note: '' }
@@ -113,6 +120,9 @@ function trancheInterest(d, t, upTo) {
   }
   return r2(total);
 }
+
+// Summe der eingebrachten Eigenmittel (optional nur einer Person)
+const equityTotal = (d, personId) => r2(sum(d.equity.filter(e => !personId || e.personId === personId).map(e => e.amount)));
 
 const personName = (d, id) => (d.persons.find(p => p.id === id) || { name: '(gelöscht)' }).name;
 const personColor = (d, id) => COLORS[Math.max(0, d.persons.findIndex(p => p.id === id)) % COLORS.length];
@@ -387,12 +397,18 @@ function viewOverview(d) {
     freeDate = addMonths(t0, months);
   }
 
+  // Eigenmittel sind die Basis, Amortisationen kommen dazu
+  const equity = equityTotal(d);
+  const invested = r2(equity + paid);
   const byPerson = d.persons.map(p => {
     const ps = d.payments.filter(x => x.personId === p.id);
-    const total = r2(sum(ps.map(x => x.amount)));
+    const amort = r2(sum(ps.map(x => x.amount)));
+    const eq = equityTotal(d, p.id);
+    const total = r2(eq + amort);
     const last = ps.map(x => x.date).sort().pop();
-    return { p, total, n: ps.length, last, share: paid > 0 ? (total / paid) * 100 : 0 };
+    return { p, eq, amort, total, n: ps.length, last, share: invested > 0 ? (total / invested) * 100 : 0 };
   });
+  const eqBySource = Object.entries(SOURCES).map(([k, v]) => [v, r2(sum(d.equity.filter(e => e.source === k).map(e => e.amount)))]).filter(x => x[1] > 0);
 
   const years = [...new Set(d.payments.map(p => p.date.slice(0, 4)))].sort().reverse();
 
@@ -405,6 +421,7 @@ function viewOverview(d) {
 
   <div class="grid kpis">
     ${kpi('Aktuelle Hypothek (Restschuld)', chf(current), `${active.length} aktive Tranche${active.length === 1 ? '' : 'n'}${price ? ` · Belehnung ${pct((current / price) * 100)}` : ''}`)}
+    ${kpi('Eigenmittel eingebracht', chf(equity), eqBySource.length ? eqBySource.map(([n, v]) => `${n} ${chf(v)}`).join(' · ') : '<a href="#" data-act="goto" data-tab="equity">Eigenmittel erfassen</a>')}
     ${kpi('Bisher amortisiert', chf(paid), `von ursprünglich ${chf(initial)}`)}
     ${kpi('Zins pro Jahr (aktuell)', chf(yearInterest), `Ø ${pct(wRate)} · ca. ${chf(yearInterest / 12)} pro Monat`)}
     ${kpi('Zinskosten bisher (geschätzt)', chf(interestToDate), 'Tagesgenau auf Basis der erfassten Zinssätze')}
@@ -423,11 +440,12 @@ function viewOverview(d) {
 
   <div class="grid two">
     <div class="card">
-      <h3>Wer hat wie viel einbezahlt?</h3>
-      ${paid > 0 ? `<div class="stack">${byPerson.filter(x => x.total > 0).map(x => `<span style="width:${x.share}%;background:${personColor(d, x.p.id)}" title="${esc(x.p.name)}"></span>`).join('')}</div>` : ''}
+      <h3>Wer hat wie viel eingebracht?</h3>
+      <div class="hint" style="margin:-6px 0 8px">Eigenmittel + Amortisation = ${chf(invested)}</div>
+      ${invested > 0 ? `<div class="stack">${byPerson.filter(x => x.total > 0).map(x => `<span style="width:${x.share}%;background:${personColor(d, x.p.id)}" title="${esc(x.p.name)}"></span>`).join('')}</div>` : ''}
       ${byPerson.map(x => `<div class="person-row">
-        <span class="dot" style="background:${personColor(d, x.p.id)}"></span><span>${esc(x.p.name)}</span><span class="amt">${chf(x.total)}</span>
-        <span class="meta">${pct(x.share)} der Amortisation · ${x.n} Zahlung${x.n === 1 ? '' : 'en'}${x.last ? ' · zuletzt ' + fmtDate(x.last) : ''}</span></div>`).join('')}
+        <span class="dot" style="background:${personColor(d, x.p.id)}"></span><span>${esc(x.p.name)} <span class="hint">· ${pct(x.share)}</span></span><span class="amt">${chf(x.total)}</span>
+        <span class="meta">Eigenmittel ${chf(x.eq)} + Amortisation ${chf(x.amort)} (${x.n} Zahlung${x.n === 1 ? '' : 'en'}${x.last ? ', zuletzt ' + fmtDate(x.last) : ''})</span></div>`).join('')}
     </div>
     ${years.length ? `<div class="card">
     <h3>Einzahlungen pro Jahr</h3>
@@ -459,14 +477,87 @@ function viewOverview(d) {
 
 function viewOnboarding(d) {
   const step = (done, text, btn) => `<div class="list-row"><span>${done ? '✅' : '⬜️'} ${text}</span>${done ? '' : btn}</div>`;
-  return `<div class="page-head"><div><h2>Willkommen</h2><p class="sub">In zwei Schritten ist alles bereit.</p></div></div>
+  return `<div class="page-head"><div><h2>Willkommen</h2><p class="sub">In wenigen Schritten ist alles bereit.</p></div></div>
   ${cfg.mode === 'local' ? `<div class="notice info"><b>Demo-Modus:</b> Die Daten liegen nur in diesem Browser. Für die gemeinsame Nutzung unter <a href="#" data-act="goto" data-tab="settings">Einstellungen</a> GitHub verbinden.</div>` : ''}
   <div class="card">
     ${step(d.persons.length > 0, 'Personen erfassen (wer zahlt ein?)', '<button class="btn small" data-act="goto" data-tab="settings">Personen erfassen</button>')}
     ${step(d.tranches.length > 0, 'Hypothek bzw. Tranchen anlegen', '<button class="btn small" data-act="add-tranche">Tranche anlegen</button>')}
+    ${step(d.equity.length > 0, 'Eigenmittel erfassen (Pensionskasse, Säule 3a, liquide Mittel)', '<button class="btn small" data-act="add-equity">Eigenmittel erfassen</button>')}
     ${step(d.payments.length > 0, 'Erste Amortisation eintragen', '<button class="btn small" data-act="add-payment">Zahlung erfassen</button>')}
     ${cfg.mode === 'local' && !d.persons.length && !d.tranches.length ? '<div class="list-row"><span>Nur ausprobieren?</span><button class="btn small" data-act="load-demo">Beispieldaten laden</button></div>' : ''}
   </div>`;
+}
+
+/* ---------- Ansicht: Eigenmittel ---------- */
+function viewEquity(d) {
+  const total = equityTotal(d);
+  const list = [...d.equity].sort((a, b) => a.date.localeCompare(b.date) || personName(d, a.personId).localeCompare(personName(d, b.personId)));
+  const cell = (src, pid) => r2(sum(d.equity.filter(e => e.source === src && (!pid || e.personId === pid)).map(e => e.amount)));
+  const money = v => (v ? chf(v) : '–');
+
+  return `<div class="page-head"><div><h2>Eigenmittel</h2>
+    <p class="sub" style="margin:0">Anfangs eingebrachtes Eigenkapital. Es ist die Basis, auf der die späteren Amortisationen aufbauen.</p></div>
+    <button class="btn primary" data-act="add-equity">+ Eigenmittel erfassen</button></div>
+  ${list.length ? `
+  <div class="card section">
+    <h3>Übersicht: Herkunft pro Person</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Herkunft</th>${d.persons.map(p => `<th class="num">${esc(p.name)}</th>`).join('')}<th class="num">Total</th></tr></thead>
+      <tbody>${Object.entries(SOURCES).map(([k, v]) => `<tr><td>${v}</td>${d.persons.map(p => `<td class="num">${money(cell(k, p.id))}</td>`).join('')}<td class="num">${money(cell(k))}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td>Total</td>${d.persons.map(p => `<td class="num">${chf(equityTotal(d, p.id))}</td>`).join('')}<td class="num">${chf(total)}</td></tr></tfoot>
+    </table></div>
+    <div class="hint" style="margin-top:8px">${d.persons.map(p => `${esc(p.name)}: ${total > 0 ? pct((equityTotal(d, p.id) / total) * 100) : '–'}`).join(' · ')} der Eigenmittel</div>
+  </div>
+
+  <div class="card">
+    <h3>Einzelne Einzahlungen</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Datum</th><th>Person</th><th>Herkunft</th><th class="num">Betrag</th><th>Notiz</th><th></th></tr></thead>
+      <tbody>${list.map(e => `<tr>
+        <td>${fmtDate(e.date)}</td>
+        <td><span class="dot" style="background:${personColor(d, e.personId)}"></span> ${esc(personName(d, e.personId))}</td>
+        <td>${esc(SOURCES[e.source] || e.source)}</td>
+        <td class="num">${chf(e.amount)}</td>
+        <td>${esc(e.note || '')}</td>
+        <td class="actions"><button class="btn small ghost" data-act="edit-equity" data-id="${e.id}">Bearbeiten</button><button class="btn small ghost" data-act="del-equity" data-id="${e.id}">Löschen</button></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="3">Total (${list.length})</td><td class="num">${chf(total)}</td><td colspan="2"></td></tr></tfoot>
+    </table></div>
+  </div>` : `<div class="card empty">Noch keine Eigenmittel erfasst.<br>Pro Person und Herkunft (Pensionskasse, Säule 3a, liquide Mittel) einen Betrag eintragen.<br><button class="btn primary" data-act="add-equity">Eigenmittel erfassen</button></div>`}`;
+}
+
+function equityForm(d, e) {
+  const firstStart = d.tranches.map(t => t.startDate).filter(isDate).sort()[0];
+  return `
+  <div class="row">
+    <div class="field"><label for="ePerson">Person</label><select id="ePerson" name="personId">${d.persons.map(p => `<option value="${p.id}" ${e && e.personId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+    <div class="field"><label for="eSrc">Herkunft</label><select id="eSrc" name="source">${Object.entries(SOURCES).map(([k, v]) => `<option value="${k}" ${e && e.source === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+  </div>
+  <div class="row">
+    <div class="field"><label for="eAmt">Betrag (CHF)</label><input id="eAmt" name="amount" inputmode="decimal" placeholder="z. B. 100000" value="${e ? e.amount : ''}" required></div>
+    <div class="field"><label for="eDate">Datum</label><input id="eDate" type="date" name="date" value="${e ? e.date : firstStart || today()}" required></div>
+  </div>
+  <div class="field"><label for="eNote">Notiz (optional)</label><input id="eNote" name="note" value="${esc(e ? e.note : '')}" maxlength="200"></div>`;
+}
+
+function openEquityDialog(id) {
+  const d = state.data;
+  if (!d.persons.length) { toast('Zuerst unter Einstellungen die Personen erfassen.', true); return; }
+  const existing = id ? d.equity.find(e => e.id === id) : null;
+  openDialog(existing ? 'Eigenmittel bearbeiten' : 'Eigenmittel erfassen', equityForm(d, existing), async f => {
+    const rec = {
+      id: existing ? existing.id : uid(), date: f.get('date'), personId: f.get('personId'), source: f.get('source'),
+      amount: parseAmount(f.get('amount')), note: String(f.get('note') || '').trim()
+    };
+    if (!isDate(rec.date)) throw new Error('Bitte ein gültiges Datum angeben.');
+    if (!(rec.amount > 0)) throw new Error('Bitte einen Betrag grösser als 0 angeben.');
+    if (!SOURCES[rec.source]) throw new Error('Bitte eine Herkunft wählen.');
+    await mutate(`${existing ? 'Eigenmittel geändert' : 'Eigenmittel'}: ${personName(d, rec.personId)} ${SOURCES[rec.source]} ${chf(rec.amount)}`, data => {
+      if (!data.persons.some(p => p.id === rec.personId)) throw new Error('Person existiert nicht mehr.');
+      if (existing) data.equity = data.equity.map(x => (x.id === rec.id ? rec : x));
+      else data.equity.push(rec);
+    });
+    toast('Eigenmittel gespeichert');
+  });
 }
 
 /* ---------- Ansicht: Zahlungen ---------- */
@@ -733,7 +824,7 @@ function render() {
     return;
   }
   if (!d) { el.innerHTML = viewSettings(null); return; }
-  const views = { overview: viewOverview, payments: viewPayments, tranches: viewTranches, settings: viewSettings };
+  const views = { overview: viewOverview, equity: viewEquity, payments: viewPayments, tranches: viewTranches, settings: viewSettings };
   el.innerHTML = views[state.tab](d);
   const title = d.property.name ? `${d.property.name} · Hypothek` : 'Hypothek-Tracker';
   document.title = title;
@@ -749,9 +840,12 @@ function download(name, mime, content) {
 }
 function exportCsv(d) {
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Datum', 'Person', 'Tranche', 'Betrag CHF', 'Notiz'].map(q).join(';')];
-  [...d.payments].sort((a, b) => a.date.localeCompare(b.date)).forEach(p =>
-    rows.push([fmtDate(p.date), personName(d, p.personId), trancheName(d, p.trancheId), p.amount.toFixed(2), p.note || ''].map(q).join(';')));
+  const rows = [['Datum', 'Art', 'Person', 'Herkunft / Tranche', 'Betrag CHF', 'Notiz'].map(q).join(';')];
+  const all = [
+    ...d.equity.map(e => ({ date: e.date, row: [fmtDate(e.date), 'Eigenmittel', personName(d, e.personId), SOURCES[e.source] || e.source, e.amount.toFixed(2), e.note || ''] })),
+    ...d.payments.map(p => ({ date: p.date, row: [fmtDate(p.date), 'Amortisation', personName(d, p.personId), trancheName(d, p.trancheId), p.amount.toFixed(2), p.note || ''] }))
+  ].sort((a, b) => a.date.localeCompare(b.date));
+  all.forEach(x => rows.push(x.row.map(q).join(';')));
   download(`amortisation-${today()}.csv`, 'text/csv;charset=utf-8', '﻿' + rows.join('\r\n'));
 }
 function importJson() {
@@ -780,6 +874,14 @@ document.addEventListener('click', e => {
 
   switch (act) {
     case 'dlg-cancel': $('#dlg').close(); break;
+    case 'add-equity': openEquityDialog(); break;
+    case 'edit-equity': openEquityDialog(id); break;
+    case 'del-equity': {
+      const q = d.equity.find(x => x.id === id);
+      if (q && confirm(`Eigenmittel von ${personName(d, q.personId)} (${SOURCES[q.source]}, ${chf(q.amount)}) löschen?`))
+        mutateToast(`Eigenmittel gelöscht: ${personName(d, q.personId)} ${SOURCES[q.source]} ${chf(q.amount)}`, data => { data.equity = data.equity.filter(x => x.id !== id); }, 'Eigenmittel gelöscht');
+      break;
+    }
     case 'add-payment': openPaymentDialog(); break;
     case 'edit-payment': openPaymentDialog(id); break;
     case 'del-payment': {
@@ -812,7 +914,7 @@ document.addEventListener('click', e => {
     case 'edit-person': openPersonDialog(id); break;
     case 'del-person': {
       const p = d.persons.find(x => x.id === id);
-      if (d.payments.some(x => x.personId === id)) { toast('Diese Person hat Zahlungen und kann nicht gelöscht werden.', true); break; }
+      if (d.payments.some(x => x.personId === id) || d.equity.some(x => x.personId === id)) { toast('Diese Person hat Zahlungen oder Eigenmittel und kann nicht gelöscht werden.', true); break; }
       if (confirm(`Person «${p.name}» löschen?`)) mutateToast(`Person gelöscht: ${p.name}`, data => { data.persons = data.persons.filter(x => x.id !== id); }, 'Person gelöscht');
       break;
     }
